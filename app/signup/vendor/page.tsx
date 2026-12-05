@@ -1,8 +1,9 @@
+
 "use client";
 
 import { ChevronRight, Eye, EyeOff, Check, MapPin, Locate, Map, Mail } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import api, { getUserRole, isAuthenticated } from "@/lib/api";
 import { useRouter } from "next/navigation";
@@ -15,7 +16,7 @@ const LocationPicker = dynamic(() => import("./LocationPicker"), {
 export default function VendorSignUpPage() {
   const router = useRouter();
   const [step, setStep] = useState(1);
-  const totalSteps = 4; // ✅ أضفنا step 4 للـ OTP
+  const totalSteps = 4;
 
   const [formData, setFormData] = useState({
     name: "",
@@ -34,7 +35,10 @@ export default function VendorSignUpPage() {
     can_reserve: true,
   });
 
-  const [otp, setOtp] = useState("");
+  const [otp, setOtp] = useState<string[]>(["", "", "", "", "", ""]);
+  const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const isOtpComplete = otp.every((digit) => /^\d$/.test(digit));
+
   const [showPassword, setShowPassword] = useState(false);
   const [showMap, setShowMap] = useState(false);
   const [locationName, setLocationName] = useState("");
@@ -50,6 +54,13 @@ export default function VendorSignUpPage() {
     else if (role === "restaurant") router.replace("/restaurant/dashboard");
     else if (role === "admin") router.replace("/admin/payments");
   }, [router]);
+
+  // التركيز تلقائياً على أول خانة عند الوصول لخطوة التحقق
+  useEffect(() => {
+    if (step === 4) {
+      otpRefs.current[0]?.focus();
+    }
+  }, [step]);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
@@ -144,7 +155,7 @@ export default function VendorSignUpPage() {
     return coords;
   };
 
-  // ✅ بعت الـ OTP للإيميل
+  // إرسال رمز التحقق
   const sendOtp = async () => {
     try {
       const res = await api.post("/restaurant/send-otp", {
@@ -175,6 +186,9 @@ export default function VendorSignUpPage() {
       const success = await sendOtp();
       setIsLoading(false);
       if (!success) return;
+
+      setOtp(["", "", "", "", "", ""]);
+      setFieldErrors((prev) => ({ ...prev, otp: undefined }));
     }
 
     if (step < totalSteps) setStep(step + 1);
@@ -185,12 +199,128 @@ export default function VendorSignUpPage() {
     if (step > 1) setStep(step - 1);
   };
 
-  // ✅ Submit النهائي بعد التحقق من الـ OTP
+  // لصق رمز التحقق كاملاً في أي خانة
+  const handleOtpPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+
+    const pastedCode = e.clipboardData
+      .getData("text")
+      .replace(/\D/g, "")
+      .slice(0, 6);
+
+    if (!pastedCode) return;
+
+    setOtp(Array.from({ length: 6 }, (_, i) => pastedCode[i] || ""));
+    setFieldErrors((prev) => ({ ...prev, otp: undefined }));
+    setErrorMsg("");
+
+    // لو الكود كامل، انتقل لآخر خانة؛ ولو جزئي، انتقل للخانة التالية
+    const focusIndex = pastedCode.length === 6 ? 5 : pastedCode.length;
+    otpRefs.current[focusIndex]?.focus();
+  };
+
+  // التعامل مع الكتابة أو التعبئة التلقائية للكود
+  const handleOtpChange = (value: string, index: number) => {
+    const digits = value.replace(/\D/g, "");
+
+    if (!digits) {
+      const nextOtp = [...otp];
+      nextOtp[index] = "";
+      setOtp(nextOtp);
+      return;
+    }
+
+    // بعض المتصفحات تضع كود OTP بالكامل في أول خانة
+    if (digits.length > 1) {
+      const nextOtp = [...otp];
+
+      for (let i = 0; i < digits.length && index + i < 6; i++) {
+        nextOtp[index + i] = digits[i];
+      }
+
+      setOtp(nextOtp);
+      setFieldErrors((prev) => ({ ...prev, otp: undefined }));
+      setErrorMsg("");
+
+      const nextIndex = Math.min(index + digits.length, 5);
+      otpRefs.current[nextIndex]?.focus();
+      return;
+    }
+
+    const nextOtp = [...otp];
+    nextOtp[index] = digits[0];
+
+    setOtp(nextOtp);
+    setFieldErrors((prev) => ({ ...prev, otp: undefined }));
+    setErrorMsg("");
+
+    if (index < 5) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  // التنقل بين الخانات باستخدام لوحة المفاتيح
+  const handleOtpKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    index: number
+  ) => {
+    const nextOtp = [...otp];
+
+    if (e.key === "Backspace") {
+      e.preventDefault();
+
+      if (nextOtp[index]) {
+        nextOtp[index] = "";
+        setOtp(nextOtp);
+      } else if (index > 0) {
+        nextOtp[index - 1] = "";
+        setOtp(nextOtp);
+        otpRefs.current[index - 1]?.focus();
+      }
+
+      return;
+    }
+
+    if (e.key === "Delete") {
+      e.preventDefault();
+      nextOtp[index] = "";
+      setOtp(nextOtp);
+      return;
+    }
+
+    if (e.key === "ArrowLeft" && index > 0) {
+      e.preventDefault();
+      otpRefs.current[index - 1]?.focus();
+    }
+
+    if (e.key === "ArrowRight" && index < 5) {
+      e.preventDefault();
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  // إعادة إرسال رمز التحقق
+  const handleResendOtp = async () => {
+    setErrorMsg("");
+    setOtp(["", "", "", "", "", ""]);
+    setFieldErrors((prev) => ({ ...prev, otp: undefined }));
+    setIsLoading(true);
+
+    const success = await sendOtp();
+
+    setIsLoading(false);
+
+    if (success) {
+      otpRefs.current[0]?.focus();
+    }
+  };
+
+  // Submit النهائي بعد التحقق من OTP
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
 
-    if (otp.length !== 6) {
+    if (!isOtpComplete) {
       setFieldErrors((prev) => ({ ...prev, otp: "أدخل رمز التحقق المكون من 6 أرقام" }));
       return;
     }
@@ -218,7 +348,7 @@ export default function VendorSignUpPage() {
         can_deliver: formData.can_deliver,
         can_reserve: formData.can_reserve,
         delivery_area: deliveryPolygon,
-        otp, // ✅ بنبعت الـ OTP للباك اند
+        otp: otp.join(""),
       };
 
       await api.post("/restaurant/signup", payload);
@@ -381,7 +511,7 @@ export default function VendorSignUpPage() {
     </div>
   );
 
-  // ✅ Step 4 الجديد — OTP
+  // خطوة التحقق من البريد — OTP
   const renderStep4 = () => (
     <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-300">
       <div className="flex flex-col items-center mb-6">
@@ -397,39 +527,50 @@ export default function VendorSignUpPage() {
       </div>
 
       <div>
-        <label className="block text-xs text-gray-400 uppercase tracking-wide mb-3 text-right">رمز التحقق</label>
-        <div className="flex justify-center gap-2" dir="ltr">
+        <label className="block text-xs text-gray-400 uppercase tracking-wide mb-3 text-right">
+          رمز التحقق
+        </label>
+
+        <div
+          className="flex justify-center gap-2"
+          dir="ltr"
+          onPaste={handleOtpPaste}
+        >
           {Array.from({ length: 6 }).map((_, index) => (
             <input
               key={index}
+              ref={(el) => {
+                otpRefs.current[index] = el;
+              }}
               type="text"
               inputMode="numeric"
-              maxLength={1}
+              pattern="[0-9]*"
+              autoComplete={index === 0 ? "one-time-code" : "off"}
+              maxLength={index === 0 ? 6 : 1}
               value={otp[index] || ""}
-              onChange={(e) => {
-                const value = e.target.value.replace(/\D/g, "");
-                const next = otp.split("");
-                next[index] = value;
-                setOtp(next.join("").slice(0, 6));
-                setFieldErrors((prev) => ({ ...prev, otp: undefined }));
-                // ✅ auto-focus للخانة الجاية
-                if (value && index < 5) {
-                  const inputs = document.querySelectorAll<HTMLInputElement>('input[inputMode="numeric"]');
-                  inputs[index + 1]?.focus();
-                }
-              }}
+              onChange={(e) => handleOtpChange(e.target.value, index)}
+              onKeyDown={(e) => handleOtpKeyDown(e, index)}
+              aria-label={`الخانة ${index + 1} من رمز التحقق`}
               className="w-10 h-12 rounded-xl border border-gray-200 bg-transparent text-gray-800 text-center text-2xl focus:ring-2 focus:ring-[#E5A04D]/30 focus:border-[#E5A04D] outline-none transition-all"
             />
           ))}
         </div>
-        {fieldErrors.otp && <p className="text-xs text-red-500 mt-2 text-right">{fieldErrors.otp}</p>}
+
+        {fieldErrors.otp && (
+          <p className="text-xs text-red-500 mt-2 text-right">
+            {fieldErrors.otp}
+          </p>
+        )}
       </div>
 
       <p className="text-center text-gray-500 text-sm">
         لم يصلك الرمز؟{" "}
-        <button type="button" disabled={isLoading}
-          onClick={async () => { setErrorMsg(""); setOtp(""); setIsLoading(true); await sendOtp(); setIsLoading(false); }}
-          className="text-[#E5A04D] font-semibold disabled:opacity-50">
+        <button
+          type="button"
+          disabled={isLoading}
+          onClick={handleResendOtp}
+          className="text-[#E5A04D] font-semibold disabled:opacity-50"
+        >
           إعادة الإرسال
         </button>
       </p>
@@ -489,7 +630,9 @@ export default function VendorSignUpPage() {
             {step === 4 && renderStep4()}
 
             {errorMsg && (
-              <p className="text-sm text-red-500 bg-red-50 px-3 py-2 rounded-xl text-right">{errorMsg}</p>
+              <p className="text-sm text-red-500 bg-red-50 px-3 py-2 rounded-xl text-right">
+                {errorMsg}
+              </p>
             )}
 
             <div className="pt-4">
@@ -506,7 +649,7 @@ export default function VendorSignUpPage() {
                   )}
                 </button>
               ) : (
-                <button type="submit" disabled={isLoading || otp.length !== 6}
+                <button type="submit" disabled={isLoading || !isOtpComplete}
                   className="w-full py-4 rounded-xl bg-[#E5A04D] hover:bg-[#D4903D] text-white font-bold text-base transition-all active:scale-[0.98] flex items-center justify-center gap-2 shadow-lg shadow-orange-100 disabled:opacity-70 disabled:active:scale-100">
                   {isLoading ? "جاري التسجيل..." : "إتمام التسجيل"}
                 </button>
